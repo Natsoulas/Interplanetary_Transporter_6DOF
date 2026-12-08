@@ -2,6 +2,9 @@
 """Convert the MATLAB thruster tables in 6DOF_RCS_Sim/ to the CSV layouts the
 C++ code reads (see ThrusterTableFormat in include/sim6dof/model.hpp).
 
+The MATLAB folder is no longer in the tree; restore it first with
+    git checkout 66f2e41 -- 6DOF_RCS_Sim
+
 usage: python3 tools/convert_mat_tables.py [matlab_dir] [data_dir]
 Requires scipy, plus mat-io (pip install mat-io) for thruster_plac_data.mat,
 which stores a MATLAB `string` array that scipy cannot decode.

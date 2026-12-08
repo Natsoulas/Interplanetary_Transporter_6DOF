@@ -21,9 +21,14 @@ code: velocity-vector attitude tracking during a perigee pass (true anomaly
 -30° to +30°) of a highly eccentric Earth orbit starting 1 July 2039.
 
 The simulation was originally written in MATLAB; it now lives in C++17 with no
-third-party dependencies. The MATLAB sources are kept untouched in
-[`6DOF_RCS_Sim/`](6DOF_RCS_Sim) for reference. Everything in them is ported
-or accounted for (see [Code layout](#code-layout)).
+third-party dependencies. The MATLAB sources (`6DOF_RCS_Sim/`) have been removed from the tree.
+Everything in them is ported or accounted for (see [Code layout](#code-layout)),
+and they remain in the git history. To get them back:
+
+```sh
+git checkout 66f2e41 -- 6DOF_RCS_Sim     # restore the folder into the working tree
+git show 66f2e41:6DOF_RCS_Sim/simps.m    # or view a single file
+```
 
 ## Build, test, run
 
