@@ -41,6 +41,12 @@ Vec3 keplerVelocity(const Vec3& A, const Vec3& B, double E, double e, double n);
 /// coord_set_convert(..., 'cart', ...): Cartesian state -> elements.
 OrbitalElements cartesianToElements(const Vec3& r, const Vec3& v, double mu);
 
+/// The second copy of coord_set_convert.m ("coord_set_convert (1).m"):
+/// Cartesian -> elements whose 6th element (returned in `nu`) is the mean
+/// anomaly M0 at a time dt seconds *before* the state, wrapped to [0, 2*pi)
+/// (hyperbolic: N0, not wrapped). Inverse of meanElementsToCartesian(el, dt, mu).
+OrbitalElements cartesianToMeanElements(const Vec3& r, const Vec3& v, double mu, double dt);
+
 /// coord_set_convert(..., 'orb el', ...) with element 6 = mean anomaly M0
 /// (or hyperbolic N0) at epoch, propagated by dt seconds.
 StateRV meanElementsToCartesian(const OrbitalElements& el_with_M0, double dt, double mu);

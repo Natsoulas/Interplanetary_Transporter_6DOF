@@ -71,6 +71,24 @@ OrbitalElements cartesianToElements(const Vec3& r_vec, const Vec3& v_vec, double
   return el;
 }
 
+OrbitalElements cartesianToMeanElements(const Vec3& r, const Vec3& v, double mu, double dt) {
+  OrbitalElements el = cartesianToElements(r, v, mu);
+  const double E_tot = dot(v, v) / 2.0 - mu / norm(r);
+  const double TA = el.nu;
+  if (E_tot < 0) {
+    const double E = 2.0 * std::atan(std::sqrt((1 - el.e) / (1 + el.e)) * std::tan(TA / 2.0));
+    const double M = E - el.e * std::sin(E);
+    el.nu = wrapTo2Pi(M - std::sqrt(mu / (el.a * el.a * el.a)) * dt);
+  } else {
+    const double H = 2.0 * std::atanh(std::sqrt((el.e - 1) / (el.e + 1)) * std::tan(TA / 2.0));
+    const double N = el.e * std::sinh(H) - H;
+    // The MATLAB copy also wrapped N0 to [0, 2*pi), but the hyperbolic mean
+    // anomaly is not periodic, so it is returned unwrapped.
+    el.nu = N - std::sqrt(mu / std::pow(-el.a, 3)) * dt;
+  }
+  return el;
+}
+
 StateRV meanElementsToCartesian(const OrbitalElements& el, double dt, double mu) {
   const double alpha = 1.0 / el.a;
   double TA = 0.0;

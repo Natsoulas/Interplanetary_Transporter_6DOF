@@ -1,5 +1,7 @@
-# Exported from 6DOF_RCS_Sim/sc_thrusterdatagood.mat (MTAS_thrusterdata)
-# unused,id,azimuth_deg,height_m,dir_x,dir_y,dir_z,force_N
+# format: ring
+# From sc_thrusterdatagood.mat (MTAS_thrusterdata): the default vehicle.
+# Use with thruster_radius = 4, cg = 0,0,5.5.
+label,number,azimuth_deg,height_m,dir_x,dir_y,dir_z,force_N
 0,1,45,0.5,1,0,0,200
 0,2,45,0.5,0,1,0,200
 0,3,45,0.5,0,0,1,200

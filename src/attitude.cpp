@@ -85,6 +85,23 @@ Vec3 dcm2euler321(const Mat3& C) {
           std::atan2(C(1, 2), C(2, 2))};
 }
 
+Vec3 quat2eul(const Quat& qin, EulerSequence seq) {
+  Quat q = normalized(qin);
+  if (q[0] < 0)
+    for (double& c : q) c = -c;
+  const Mat3 C = quat2dcm(q);
+  if (seq == EulerSequence::ZYX) return dcm2euler321(C);
+  // R = C^T, i.e. R(i,j) = C(j,i). rotm2eul(R, 'ZYZ').
+  auto R = [&C](int i, int j) { return C(j - 1, i - 1); };
+  const double sb = std::hypot(R(1, 3), R(2, 3));
+  if (sb > 1e-12) {
+    return {std::atan2(R(2, 3), R(1, 3)), std::atan2(sb, R(3, 3)), std::atan2(R(3, 2), -R(3, 1))};
+  }
+  // Gimbal lock: only alpha +/- gamma is defined; put it all in alpha.
+  if (R(3, 3) > 0) return {std::atan2(R(2, 1), R(1, 1)), 0.0, 0.0};
+  return {std::atan2(-R(1, 2), R(2, 2)), kPi, 0.0};
+}
+
 Quat quatDerivative(const Quat& q, const Vec3& w) {
   return {0.5 * (-w.x * q[1] - w.y * q[2] - w.z * q[3]),
           0.5 * (w.x * q[0] + w.z * q[2] - w.y * q[3]),

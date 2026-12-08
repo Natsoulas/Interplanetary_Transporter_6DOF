@@ -33,6 +33,13 @@ Quat euler3212ep(const Vec3& e321);
 /// 3-2-1 Euler angles [yaw, pitch, roll] in rad from a DCM [BN].
 Vec3 dcm2euler321(const Mat3& C);
 
+/// quat2eul.m (Robotics System Toolbox convention): Euler angles [rad] of
+/// the rotation matrix R = quat2rotm(q) = quat2dcm(q)^T, so that
+///   ZYX: R = Rz(e.x) * Ry(e.y) * Rx(e.z)   (identical to dcm2euler321(quat2dcm(q)))
+///   ZYZ: R = Rz(e.x) * Ry(e.y) * Rz(e.z)   with e.y in [0, pi]
+enum class EulerSequence { ZYX, ZYZ };
+Vec3 quat2eul(const Quat& q, EulerSequence seq = EulerSequence::ZYX);
+
 /// Quaternion kinematic differential equation (orbit_attitude_numint_*.m).
 Quat quatDerivative(const Quat& q, const Vec3& w);
 

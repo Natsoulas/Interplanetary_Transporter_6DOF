@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -83,24 +84,89 @@ static std::vector<double> parseNumbers(const std::string& s) {
   return out;
 }
 
-std::vector<Thruster> loadThrusterTable(const std::string& path, const Vec3& com, double R) {
+ThrusterTableFormat parseThrusterTableFormat(const std::string& name) {
+  std::string l;
+  for (char c : name)
+    if (!std::isspace(static_cast<unsigned char>(c))) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (l == "auto" || l.empty()) return ThrusterTableFormat::Auto;
+  if (l == "ring" || l == "mtas" || l == "azimuth") return ThrusterTableFormat::Ring;
+  if (l == "body") return ThrusterTableFormat::Body;
+  if (l == "body_cg" || l == "bodycg") return ThrusterTableFormat::BodyCG;
+  throw std::runtime_error("unknown thruster table format '" + name + "' (ring, body, body_cg)");
+}
+
+namespace {
+
+std::string trimField(const std::string& s) {
+  const auto b = s.find_first_not_of(" \t\r\n\"");
+  if (b == std::string::npos) return "";
+  const auto e = s.find_last_not_of(" \t\r\n\"");
+  return s.substr(b, e - b + 1);
+}
+
+bool toDouble(const std::string& s, double& out) {
+  if (s.empty()) return false;
+  char* end = nullptr;
+  out = std::strtod(s.c_str(), &end);
+  return end == s.c_str() + s.size();
+}
+
+}  // namespace
+
+std::vector<Thruster> loadThrusterTable(const std::string& path, const Vec3& com, double R,
+                                        ThrusterTableFormat format) {
   std::ifstream in(path);
   if (!in) throw std::runtime_error("cannot open thruster table '" + path + "'");
   std::vector<Thruster> out;
   std::string line;
+  bool first_line = true;
   while (std::getline(in, line)) {
-    const auto first = line.find_first_not_of(" \t\r");
-    if (first == std::string::npos || line[first] == '#') continue;
-    const auto v = parseNumbers(line);
-    if (v.size() != 8)
+    if (first_line && line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+        static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF)
+      line = line.substr(3);  // UTF-8 byte-order mark (T_table.csv has one)
+    first_line = false;
+    const std::string t = trimField(line);
+    if (t.empty()) continue;
+    if (t[0] == '#') {
+      // "# format: ring" header selects the layout unless the caller forces one.
+      const auto k = t.find("format");
+      const auto sep = t.find_first_of(":=", k == std::string::npos ? 0 : k);
+      if (k != std::string::npos && sep != std::string::npos && format == ThrusterTableFormat::Auto)
+        format = parseThrusterTableFormat(t.substr(sep + 1));
+      continue;
+    }
+    std::vector<std::string> f;
+    std::stringstream ss(t);
+    std::string cell;
+    while (std::getline(ss, cell, ',')) f.push_back(trimField(cell));
+    if (f.size() != 8)
       throw std::runtime_error("thruster table rows need 8 columns: '" + line + "'");
+    double v[8] = {0};
+    bool numeric = true;
+    for (int i = 1; i < 8; ++i) numeric = numeric && toDouble(f[static_cast<std::size_t>(i)], v[i]);
+    if (!numeric) {
+      if (out.empty()) continue;  // a column-title row
+      throw std::runtime_error("non-numeric thruster table row: '" + line + "'");
+    }
     Thruster th;
     th.id = static_cast<int>(out.size()) + 1;
-    double X, Y;
-    azimuthToBody(v[2], com, R, X, Y);
-    th.position = {X, Y, v[3] - com.z};
+    th.label = f[0];
     th.direction = {v[4], v[5], v[6]};
     th.force = v[7];
+    switch (format == ThrusterTableFormat::Auto ? ThrusterTableFormat::Ring : format) {
+      case ThrusterTableFormat::Ring: {
+        double X, Y;
+        azimuthToBody(v[2], com, R, X, Y);
+        th.position = {X, Y, v[3] - com.z};
+        break;
+      }
+      case ThrusterTableFormat::Body:
+        th.position = Vec3{v[1], v[2], v[3]} - com;
+        break;
+      default:
+        th.position = {v[1], v[2], v[3]};
+        break;
+    }
     out.push_back(th);
   }
   if (out.empty()) throw std::runtime_error("thruster table '" + path + "' is empty");
@@ -164,6 +230,7 @@ void applyConfigLine(const std::string& raw, SimConfig& c) {
       {"cg", V(c.cg)},
       {"thruster_radius", D(c.thruster_radius)},
       {"thruster_file", S(c.thruster_file)},
+      {"thruster_format", [&c](const std::string& s) { c.thruster_format = parseThrusterTableFormat(s); }},
       {"mdot", D(c.mdot)},
       {"torque_cap", V(c.torque_cap)},
       {"force_cap", D(c.force_cap)},

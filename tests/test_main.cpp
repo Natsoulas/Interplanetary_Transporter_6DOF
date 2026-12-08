@@ -11,6 +11,7 @@
 #include "sim6dof/control.hpp"
 #include "sim6dof/dynamics.hpp"
 #include "sim6dof/orbit.hpp"
+#include "sim6dof/placement.hpp"
 #include "sim6dof/pwpf.hpp"
 #include "sim6dof/simulation.hpp"
 
@@ -458,6 +459,196 @@ static void testFullScenarios() {
   }
 }
 
+static Mat3 rotZ(double a) {  // active rotation matrices (quat2rotm convention)
+  Mat3 r = Mat3::identity();
+  r(0, 0) = std::cos(a); r(0, 1) = -std::sin(a);
+  r(1, 0) = std::sin(a); r(1, 1) = std::cos(a);
+  return r;
+}
+static Mat3 rotY(double a) {
+  Mat3 r = Mat3::identity();
+  r(0, 0) = std::cos(a); r(0, 2) = std::sin(a);
+  r(2, 0) = -std::sin(a); r(2, 2) = std::cos(a);
+  return r;
+}
+static Mat3 rotX(double a) {
+  Mat3 r = Mat3::identity();
+  r(1, 1) = std::cos(a); r(1, 2) = -std::sin(a);
+  r(2, 1) = std::sin(a); r(2, 2) = std::cos(a);
+  return r;
+}
+
+static void testQuat2Eul() {
+  // MATLAB doc example: quat2eul([sqrt(2)/2 0 sqrt(2)/2 0]) = [0 pi/2 0].
+  const Vec3 e0 = quat2eul({std::sqrt(0.5), 0, std::sqrt(0.5), 0});
+  CHECK_NEAR(e0.y, kPi / 2, 1e-7);
+  std::mt19937 g(11);
+  std::uniform_real_distribution<double> u(-kPi, kPi);
+  for (int k = 0; k < 200; ++k) {
+    const double a = u(g), b = std::fabs(u(g)) * 0.999 + 1e-3, c = u(g);
+    // ZYX: R = Rz(a) Ry(b') Rx(c), with b' in (-pi/2, pi/2)
+    const double bp = (b - kPi / 2) * 0.99;
+    Quat q = dcm2quat((rotZ(a) * rotY(bp) * rotX(c)).transpose());
+    Vec3 e = quat2eul(q, EulerSequence::ZYX);
+    CHECK(matDiff(rotZ(e.x) * rotY(e.y) * rotX(e.z), rotZ(a) * rotY(bp) * rotX(c)) < 1e-12);
+    // ZYZ: R = Rz(a) Ry(b) Rz(c), with b in (0, pi)
+    q = dcm2quat((rotZ(a) * rotY(b) * rotZ(c)).transpose());
+    e = quat2eul(q, EulerSequence::ZYZ);
+    CHECK(e.y >= 0.0 && e.y <= kPi);
+    CHECK(matDiff(rotZ(e.x) * rotY(e.y) * rotZ(e.z), rotZ(a) * rotY(b) * rotZ(c)) < 1e-10);
+  }
+  // Gimbal lock cases.
+  for (double b : {0.0, kPi}) {
+    const Mat3 R = rotZ(0.7) * rotY(b) * rotZ(0.2);
+    const Vec3 e = quat2eul(dcm2quat(R.transpose()), EulerSequence::ZYZ);
+    CHECK(matDiff(rotZ(e.x) * rotY(e.y) * rotZ(e.z), R) < 1e-10);
+  }
+}
+
+static void testMeanElements() {
+  const double mu = 398600.435436e9;
+  for (double dt : {0.0, 1234.5, -800.0}) {
+    OrbitalElements el{2.5e7, 0.4, 0.6, 1.1, 2.2, 0.9};
+    const StateRV s = elementsToCartesian(el, mu);
+    const OrbitalElements m = cartesianToMeanElements(s.r, s.v, mu, dt);
+    const StateRV back = meanElementsToCartesian(m, dt, mu);
+    CHECK(norm(back.r - s.r) < 1e-4);
+    CHECK(norm(back.v - s.v) < 1e-7);
+    CHECK(m.nu >= 0.0 && m.nu < kTwoPi);
+    OrbitalElements h{-3e7, 1.6, 0.3, 0.2, 0.1, 0.8};
+    const StateRV hs = elementsToCartesian(h, mu);
+    const StateRV hb = meanElementsToCartesian(cartesianToMeanElements(hs.r, hs.v, mu, dt), dt, mu);
+    CHECK(norm(hb.r - hs.r) < 1e-3);
+  }
+}
+
+static std::string dataFile(const char* name) { return std::string(SIM6DOF_SOURCE_DIR) + "/data/" + name; }
+static std::string configFile(const char* name) { return std::string(SIM6DOF_SOURCE_DIR) + "/config/" + name; }
+
+static void testThrusterTableFormats() {
+  // thrusterdatanew.mat (ring layout, R = 1) and double_thruster4simplex.mat
+  // (already relative to the CG) describe the same 48 thrusters with CG (1.25, 0.1, 0).
+  const auto ring = loadThrusterTable(dataFile("thrusterdatanew.csv"), {1.25, 0.1, 0.0}, 1.0);
+  const auto bcg = loadThrusterTable(dataFile("double_thruster4simplex.csv"), {9, 9, 9}, 7.0);  // cg/R unused
+  CHECK(ring.size() == 48 && bcg.size() == 48);
+  for (std::size_t i = 0; i < std::min(ring.size(), bcg.size()); ++i) {
+    CHECK(norm(ring[i].position - bcg[i].position) < 1e-9);
+    CHECK(norm(ring[i].direction - bcg[i].direction) == 0.0);
+    CHECK(ring[i].force == 25.0);
+  }
+  // T_table.csv: body-frame positions from the vehicle origin, CG subtracted.
+  const auto tt = loadThrusterTable(dataFile("T_table.csv"), {0.1, 0.25, 0.0}, 4.0);
+  CHECK(tt.size() == 32);
+  CHECK_NEAR(tt[16].position.x, 1.0 - 0.1, 1e-12);
+  CHECK_NEAR(tt[16].position.y, 2.0 - 0.25, 1e-12);
+  // The format header can be overridden.
+  const auto forced = loadThrusterTable(dataFile("T_table.csv"), {0.1, 0.25, 0.0}, 4.0, ThrusterTableFormat::BodyCG);
+  CHECK_NEAR(forced[16].position.y, 2.0, 1e-12);
+  // Labels survive (thruster_plac_data.mat stored MATLAB strings).
+  const auto tp = loadThrusterTable(dataFile("thruster_plac_data.csv"), {0, 0, 0}, 1.0);
+  CHECK(tp.size() == 48 && tp[0].label == "ring 1" && tp[47].label == "ring 3");
+  // Every table drives the closed loop without blowing up.
+  for (const char* f : {"thrusterdatanew.csv", "double_thruster4simplex.csv", "T_table.csv", "thruster_plac_data.csv"}) {
+    SimConfig c = testConfig();
+    c.thruster_file = dataFile(f);
+    c.att_error0_321_deg = {5, -3, 4};
+    Simulation sim(c);
+    for (int k = 0; k < 20; ++k) sim.step();
+    CHECK(std::isfinite(sim.state()[4]) && std::isfinite(sim.state()[7]));
+  }
+}
+
+static bool sameTables(const std::vector<PlacedThruster>& a, const std::vector<PlacedThruster>& b, bool labels) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (labels && a[i].label != b[i].label) return false;
+    if (a[i].number != b[i].number || a[i].azimuth_deg != b[i].azimuth_deg || a[i].height != b[i].height ||
+        norm(a[i].direction - b[i].direction) != 0.0 || a[i].force != b[i].force)
+      return false;
+  }
+  return true;
+}
+
+static void testPlacement() {
+  // The example placement files rebuild the MATLAB tables exactly.
+  PlacementScript sc;
+  sc.applyFile(configFile("placement_sc.cfg"));
+  ThrusterPlacement ref;
+  ref.load(dataFile("sc_thrusterdatagood.csv"));
+  CHECK(sameTables(sc.placement.thrusters(), ref.thrusters(), false));
+  PlacementScript r3;
+  r3.applyFile(configFile("placement_3ring.cfg"));
+  ref.load(dataFile("thruster_plac_data.csv"));
+  CHECK(sameTables(r3.placement.thrusters(), ref.thrusters(), true));
+  // ...and give the same body-frame thrusters as the simulation's loader.
+  const auto body = sc.placement.toBody(sc.com, sc.radius);
+  const auto sim_th = loadThrusterTable(dataFile("sc_thrusterdatagood.csv"), sc.com, sc.radius);
+  for (std::size_t i = 0; i < body.size(); ++i) CHECK(norm(body[i].position - sim_th[i].position) < 1e-12);
+
+  // Editing operations.
+  PlacementScript ed;
+  ed.applyFile(configFile("placement_sc.cfg"));
+  ed.applyLine("duplicate = ring 1 9.0");
+  ed.applyLine("duplicate = ring 2 12.0");   // MATLAB's noRings+1 would reuse "ring 3"
+  ed.applyLine("move = ring 3 10.5");
+  ed.applyLine("edit_force = ring 3 2 50");
+  ed.applyLine("custom = c1 90 9 0 0 1");
+  ed.applyLine("remove = ring 2 5");
+  const auto& t = ed.placement.thrusters();
+  CHECK(t.size() == 24 + 12 + 12 + 1 - 1);
+  int n3 = 0, n4 = 0;
+  for (const auto& x : t) {
+    if (x.label == "ring 3") {
+      ++n3;
+      CHECK(x.height == 10.5);
+      CHECK(x.force == (x.number == 2 ? 50.0 : 200.0));
+    }
+    if (x.label == "ring 4") {
+      ++n4;
+      CHECK(x.height == 12.0);
+    }
+    CHECK(!(x.label == "ring 2" && x.number == 5));
+  }
+  CHECK(n3 == 12 && n4 == 12);
+  CHECK(t.back().label == "c1" && t.back().force == 200.0 && t.back().height == 9.0);
+  bool threw = false;
+  try {
+    ed.applyLine("move = ring 9 1.0");
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  CHECK(threw);
+
+  // Torque envelope against an independent brute force over all 4-combinations.
+  const auto th = sc.placement.toBody(sc.com, sc.radius);
+  const PlacementAnalysis a = analyzePlacement(th, 4, Mat3::diag(sc.inertia_diag));
+  CHECK(a.combinations == nChooseK(24, 4) && a.combinations == 10626);
+  double maxmag = 0, maxx = -1e300, minz = 1e300;
+  std::vector<Vec3> dirs;
+  for (std::size_t i = 0; i < th.size(); ++i)
+    for (std::size_t j = i + 1; j < th.size(); ++j)
+      for (std::size_t k = j + 1; k < th.size(); ++k)
+        for (std::size_t l = k + 1; l < th.size(); ++l) {
+          const Vec3 T = th[i].torqueVector() + th[j].torqueVector() + th[k].torqueVector() + th[l].torqueVector();
+          maxmag = std::max(maxmag, norm(T));
+          maxx = std::max(maxx, T.x);
+          minz = std::min(minz, T.z);
+        }
+  CHECK_NEAR(a.max_magnitude, maxmag, 1e-6);
+  CHECK_NEAR(a.max_positive.x, maxx, 1e-6);
+  CHECK_NEAR(a.max_negative.z, minz, 1e-6);
+  // Every envelope entry is the largest torque in its own direction.
+  for (const auto& d : a.envelope) {
+    CHECK(d.magnitude <= maxmag + 1e-6);
+    const double az = rad2deg(wrapTo2Pi(std::atan2(d.torque.y, d.torque.x)));
+    CHECK(std::fabs(std::remainder(az - d.azimuth_deg, 360.0)) < 1e-5 || std::fabs(d.elevation_deg) > 89.99999);
+    CHECK_NEAR(d.rate_1s_deg_s, rad2deg(norm(inverse(Mat3::diag(sc.inertia_diag)) * d.torque)), 1e-9);
+    CHECK_NEAR(d.rate_10ms_deg_s, 0.01 * d.rate_1s_deg_s, 1e-12);
+  }
+  CHECK(a.envelope.size() == 2250);
+  CHECK(nChooseK(48, 4) == 194580 && nChooseK(5, 7) == 0);
+}
+
 static void testShortClosedLoop() {
   SimConfig cfg = testConfig();
   Simulation sim(cfg);
@@ -493,6 +684,10 @@ int main() {
       {"simplex thruster allocation", testAllocation},
       {"PWPF modulator", testPwpf},
       {"config parsing", testConfigParsing},
+      {"quat2eul ZYX / ZYZ", testQuat2Eul},
+      {"mean-anomaly element conversion", testMeanElements},
+      {"thruster table formats", testThrusterTableFormats},
+      {"thruster placement tool", testPlacement},
       {"short 6-DOF closed loop", testShortClosedLoop},
       {"full closed-loop scenarios", testFullScenarios},
   };

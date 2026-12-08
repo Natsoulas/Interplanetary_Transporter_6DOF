@@ -1,4 +1,5 @@
 build/
 output/
+placement_output/
 __pycache__/
 *.asv

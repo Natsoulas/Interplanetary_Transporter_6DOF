@@ -31,7 +31,8 @@ struct Ephemeris {
 
 /// One reaction-control thruster.
 struct Thruster {
-  int id = 0;
+  int id = 0;           ///< 1-based row number in the table
+  std::string label;    ///< first column of the table (ring id / thruster id)
   Vec3 position;   ///< location relative to the centre of mass, body frame [m]
   Vec3 direction;  ///< unit thrust direction, body frame
   double force = 0.0;  ///< thrust magnitude [N]
@@ -43,11 +44,23 @@ struct Thruster {
 /// azim2cartbody.m: azimuth on a cylinder of radius R -> (X, Y) relative to CoM.
 void azimuthToBody(double azimuth_deg, const Vec3& com, double R, double& X, double& Y);
 
-/// Load an MTAS-style thruster table (columns: unused, id, azimuth_deg,
-/// height_m, dir_x, dir_y, dir_z, force_N) and convert it to thrusters with
-/// positions relative to the centre of mass, exactly as the main loop of
-/// Control_Loop_ODE45_Orbit.m does.
-std::vector<Thruster> loadThrusterTable(const std::string& path, const Vec3& com, double radius);
+/// Thruster table layouts (all CSV with 8 columns, '#' comment lines):
+///   Ring   - label, number, azimuth_deg, height_m, dir_x, dir_y, dir_z, force_N.
+///            Thrusters sit on a cylinder of radius R around the body z-axis
+///            (MTAS / thrusterplacement.m layout, e.g. sc_thrusterdatagood.mat).
+///   Body   - id, x, y, z, dir_x, dir_y, dir_z, force_N with the position in
+///            the body frame measured from the vehicle origin (T_table.csv).
+///   BodyCG - same, but the position is already relative to the CG
+///            (thrusterin4simplex / double_thruster4simplex.mat).
+/// Auto reads a "# format: ring|body|body_cg" comment line and defaults to Ring.
+enum class ThrusterTableFormat { Auto, Ring, Body, BodyCG };
+ThrusterTableFormat parseThrusterTableFormat(const std::string& name);
+
+/// Load a thruster table and return thrusters with positions relative to the
+/// centre of mass, exactly as the main loop of Control_Loop_ODE45_Orbit.m
+/// builds thrusterin4simplex. A leading column-title row is skipped.
+std::vector<Thruster> loadThrusterTable(const std::string& path, const Vec3& com, double radius,
+                                        ThrusterTableFormat format = ThrusterTableFormat::Auto);
 
 enum class ControlMode { Slew, Translate };
 
@@ -59,6 +72,7 @@ struct SimConfig {
   Vec3 cg{0.0, 0.0, 5.5};                        ///< centre of gravity [m]
   double thruster_radius = 4.0;                  ///< IC.R [m]
   std::string thruster_file = "data/sc_thrusterdatagood.csv";
+  ThrusterTableFormat thruster_format = ThrusterTableFormat::Auto;
   double mdot = 200.0 / (295.0 * 9.8);           ///< per-thruster mass flow [kg/s]
 
   // --- actuator caps ---------------------------------------------------------

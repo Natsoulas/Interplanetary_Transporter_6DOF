@@ -17,7 +17,7 @@ Simulation::Simulation(SimConfig cfg) : cfg_(std::move(cfg)) {
   epoch_jd_ = julianDate(cfg_.epoch_year, cfg_.epoch_month, cfg_.epoch_day);
   env_ = GravityEnvironment::fromConfig(cfg_, epoch_jd_);
   dyn_ = std::make_unique<Dynamics>(cfg_, env_);
-  thrusters_ = loadThrusterTable(cfg_.thruster_file, cfg_.cg, cfg_.thruster_radius);
+  thrusters_ = loadThrusterTable(cfg_.thruster_file, cfg_.cg, cfg_.thruster_radius, cfg_.thruster_format);
 
   // --- initial orbit: shape from (r0, v0), spacecraft placed at nu_start ------
   const Vec3 r_chief = cfg_.r0_eci_km * 1000.0;

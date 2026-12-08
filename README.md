@@ -22,7 +22,8 @@ code: velocity-vector attitude tracking during a perigee pass (true anomaly
 
 The simulation was originally written in MATLAB; it now lives in C++17 with no
 third-party dependencies. The MATLAB sources are kept untouched in
-[`6DOF_RCS_Sim/`](6DOF_RCS_Sim) for reference.
+[`6DOF_RCS_Sim/`](6DOF_RCS_Sim) for reference. Everything in them is ported
+or accounted for (see [Code layout](#code-layout)).
 
 ## Build, test, run
 
@@ -47,6 +48,13 @@ arguments (later ones win):
 [`config/default.cfg`](config/default.cfg) lists every key with its default
 value and units. The default scenario runs in about 0.03 s.
 
+The build also produces two utility programs:
+
+```sh
+./build/thruster_placement config/placement_sc.cfg   # RCS thruster placement tool
+./build/planet_orbits                                 # Earth/Moon/Mars orbit samples
+```
+
 ### Output
 
 `output_dir` (default `output/`) receives:
@@ -61,6 +69,92 @@ value and units. The default scenario runs in about 0.03 s.
 `python3 tools/plot_results.py output [--save]` reproduces the figures of
 `control_performance_visualization.m` (needs numpy + matplotlib).
 
+## Thruster tables
+
+Every table is an 8-column CSV with a `# format:` header line. Pick one with
+`thruster_file=` (and `thruster_format=` to override the header):
+
+| Format | Columns | Position |
+| --- | --- | --- |
+| `ring` | label, number, azimuth_deg, height_m, dir_x, dir_y, dir_z, force_N | on a cylinder of radius `thruster_radius`; the CG is subtracted |
+| `body` | id, x, y, z, dir_x, dir_y, dir_z, force_N | body frame from the vehicle origin; the CG is subtracted |
+| `body_cg` | id, x, y, z, dir_x, dir_y, dir_z, force_N | already relative to the CG |
+
+All of the MATLAB tables are converted into [`data/`](data). Each file's
+header says which radius, CG and inertia it belongs to.
+
+| File | From | Thrusters |
+| --- | --- | --- |
+| `sc_thrusterdatagood.csv` (default) | `sc_thrusterdatagood.mat` | 24 × 200 N, `ring`, R = 4 |
+| `thrusterdatanew.csv` | `thrusterdatanew.mat` | 48 × 25 N, `ring`, R = 1 |
+| `double_thruster4simplex.csv` | `double_thruster4simplex.mat` | the same 48, `body_cg` |
+| `thruster_plac_data.csv` | `thruster_plac_data.mat` | 48 × 10 N, `ring`, R = 1 (labels "ring 1..3") |
+| `T_table.csv` | `T_table.csv` | 32 × 1 N, `body` |
+
+`tools/convert_mat_tables.py` regenerates them from the `.mat` files. It
+needs scipy, plus `pip install mat-io` for `thruster_plac_data.mat`, which
+holds a MATLAB `string` array that scipy can't read.
+
+## Thruster placement tool
+
+`thruster_placement` is the C++ port of `thrusterplacement.m`. A placement
+file defines ring templates (azimuth + firing direction per thruster) and then
+a sequence of operations:
+
+```
+radius = 4.0
+com = 0, 0, 5.5
+inertia_diag = 1.34e5, 7.6e4, 2.82e4
+default_force = 200
+thruster.lower = 45  1 0 0          # template "lower": azimuth, direction
+...
+ring = 0.5 lower                    # -> "ring 1"
+ring_heights = 2, 4, 6              # one ring per height from the default template
+move       = ring 2 17.0
+duplicate  = ring 1 9.0             # -> next free "ring N"
+edit_force = ring 1 3 150
+custom     = custom1 90 9.0 0 0 1 100
+remove     = ring 2 5
+combo_size = 4
+```
+
+It writes `thruster_table.csv` in `ring` format, ready for `thruster_file=`.
+It also writes `thrusters_body.csv`, and `torque_envelope.csv`: for every
+torque direction (azimuth/elevation), the largest torque that any
+`combo_size` thrusters firing together can produce, plus the body rate after a
+10 ms and a 1 s burn. `python3 tools/plot_placement.py placement_output`
+draws the layout on the cylinder and the three azimuth/elevation maps.
+
+[`config/placement_sc.cfg`](config/placement_sc.cfg) and
+[`config/placement_3ring.cfg`](config/placement_3ring.cfg) rebuild
+`sc_thrusterdatagood` and `thruster_plac_data` exactly (a test checks this).
+
+Changes from the MATLAB tool:
+
+* `moveRing` copied only the label column of the ring and then wrote the
+  height into it. The `move` option also read the height from the label
+  token. Moving a ring now works.
+* `dupRing` always named the copy `noRings + 1`, so a second duplicate reused
+  the same name. Copies now get the next unused ring number.
+* Edits only applied to rings created in the same call. They now apply to any
+  table, including one loaded with `input_table =`.
+* Operations run in the order written, any number of times, and `remove` is new.
+* The angular-velocity maps were labelled deg/s but plotted rad/s. They are
+  now in deg/s.
+* Torque directions are grouped with a 1e-9 N·m snap, so floating-point noise
+  can't split one direction into several. The MATLAB tool compared angles for
+  exact equality. The MATLAB first-row test used `&&` where it needed `||`;
+  directions are now grouped explicitly.
+
+## Other utilities
+
+* `planet_orbits [config] [days=N] [step_days=S]` samples the Earth, Moon and
+  Mars orbits used by the dynamics (the commented-out orbit plot in
+  `Control_Loop_ODE45_Orbit.m`). Plot the samples with `tools/plot_orbits.py`.
+* `quat2eul(q, ZYX|ZYZ)` (`quat2eul.m`) and `cartesianToMeanElements`
+  (`coord_set_convert (1).m`, the copy that returns the mean anomaly) are in
+  the library.
+
 ## Code layout
 
 | C++ | MATLAB origin |
@@ -74,8 +168,24 @@ value and units. The default scenario runs in about 0.03 s.
 | `pwpf.{hpp,cpp}` | `PWPF_Run.m` |
 | `dynamics.{hpp,cpp}` | `orbit_attitude_numint_VEL_FIRE.m`, `timedburn.m`, `ode45` |
 | `simulation.{hpp,cpp}`, `apps/main.cpp` | `Control_Loop_ODE45_Orbit.m` |
-| `tools/plot_results.py` | `control_performance_visualization.m` |
-| `data/sc_thrusterdatagood.csv` | `sc_thrusterdatagood.mat` (`MTAS_thrusterdata`) |
+| `placement.{hpp,cpp}`, `apps/thruster_placement.cpp` | `thrusterplacement.m` |
+| `apps/planet_orbits.cpp`, `tools/plot_orbits.py` | orbit plot in `Control_Loop_ODE45_Orbit.m` |
+| `tools/plot_results.py`, `tools/plot_placement.py` | `control_performance_visualization.m`, `thrusterplacement.m` figures |
+| `data/*.csv`, `tools/convert_mat_tables.py` | `*.mat`, `T_table.csv` |
+
+Every MATLAB file is accounted for. The following were not ported, on purpose:
+
+* `attitude_controller.m`: an earlier version of
+  `attitude_controller_rntref.m` that the main loop had commented out. It used
+  a different reference-frame layout and mixed inertial and reference-frame
+  components.
+* `attitude_dynamics_modelode5.m`: an attitude-only model that calls an `ode5`
+  which is not in the repository. Its equations are the attitude half of
+  `dynamics.cpp`.
+* `orbit_attitude_numint.m`: identical to `orbit_attitude_numint_VEL_FIRE.m`
+  with the burn disabled, so use `burn_force_body = 0,0,0` (the default).
+* `Moonfunc.m` (an accidental copy of the Earth ephemeris named `Moonrfunc`)
+  and `Control_Loop_ODE45.asv` (an editor autosave).
 
 The state vector is the MATLAB one:
 `z = [q0..q3, w1..w3, r(3), v(3), r_des(3), v_des(3)]`, with heliocentric
@@ -157,7 +267,7 @@ a number wrong.
 
 ## Verified behaviour
 
-From `./build/sim6dof_tests` (2,700+ checks):
+From `./build/sim6dof_tests` (12,500+ checks):
 
 * Attitude maths: DCM/quaternion/MRP round trips, and quaternion kinematics
   against the closed-form rotation.
@@ -167,6 +277,13 @@ From `./build/sim6dof_tests` (2,700+ checks):
 * Both control laws converge in continuous time with ideal actuators (an
   81° attitude error goes to σ < 1e-6, a 150 m position error to 8 mm).
 * The allocator reproduces commanded torques/forces to within 2 %.
+* Every converted thruster table loads. The 48-thruster ring table and its
+  CG-relative twin give identical thrusters. The placement files rebuild the
+  MATLAB tables exactly. The torque envelope matches a brute force over all
+  10,626 four-thruster combinations.
+* `quat2eul` (ZYX and ZYZ, including gimbal lock) reconstructs the rotation,
+  and the mean-anomaly conversion round-trips for elliptic and hyperbolic
+  orbits.
 * Full closed loop with thrusters, simplex and PWPF:
   * **Default perigee pass** (-30° → +30°, 685 s): maximum attitude error
     1.2°, maximum position error 0.05 m, 0.03 kg of propellant.

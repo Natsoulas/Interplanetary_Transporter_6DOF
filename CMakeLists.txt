@@ -21,11 +21,18 @@ add_library(sim6dof_core
   src/pwpf.cpp
   src/dynamics.cpp
   src/simulation.cpp
+  src/placement.cpp
 )
 target_include_directories(sim6dof_core PUBLIC include)
 
 add_executable(sim6dof apps/main.cpp)
 target_link_libraries(sim6dof PRIVATE sim6dof_core)
+
+add_executable(planet_orbits apps/planet_orbits.cpp)
+target_link_libraries(planet_orbits PRIVATE sim6dof_core)
+
+add_executable(thruster_placement apps/thruster_placement.cpp)
+target_link_libraries(thruster_placement PRIVATE sim6dof_core)
 
 enable_testing()
 add_executable(sim6dof_tests tests/test_main.cpp)
