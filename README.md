@@ -1,11 +1,193 @@
-# 6-DOF-Simulation---Orbit-Attitude-Tracking
-This is a 6-DOF Spacecraft Orbit and Attitude Simulation that utilizes two controller (1 for orbit &amp; 1 for attitude), one simplex optimization method implementation, a PWPF modulator, and ode45 (RK 4-5) numerical integration to simulate a closed-loop control system for the given desired attitude, orbit, and initial conditions of just about any particular Space Mission the user chooses. The only attitude actuators are RCS (Reaction Thrusters).
+# 6-DOF Simulation – Orbit & Attitude Tracking (C++)
 
+A 6-DOF spacecraft orbit and attitude simulation with a closed-loop control
+system made of:
 
-The main file for user interface is the Control_Loop_ode45_Orbit.m file which takes all the spacecraft mass properties, thruster configuration, the initial attitude and orbit conditions/state and the time it takes place. The main while loop is also where the convergence criteria for the sim are stated. For now I have the sim set for orbital velocity vector attitude tracking, which lines up the body frame (long)z-axis of a monolithic spacecraft with the inertial (Heliocentric J-2000) orbital velocity direction during perigee passage (true anomaly -30 to 30 degrees).
+* a **Lyapunov MRP attitude-tracking controller** (body +z along the orbital
+  velocity, body +y along the orbit normal),
+* a **Lyapunov Cartesian orbit-tracking controller** with Keplerian feed-forward,
+* a **thruster-voting + SIMPS "strategy simplex" allocator** that turns the
+  torque/force commands into per-thruster burn fractions,
+* a **PWPF (pulse-width pulse-frequency) modulator** that turns burn fractions
+  into 1 ms on/off pulse trains,
+* **coupled orbit/attitude dynamics** in the heliocentric ecliptic J2000 frame
+  (Sun + patched Earth/Moon/Mars gravity with Thiele-Innes Keplerian
+  ephemerides), integrated with an adaptive Dormand-Prince RK5(4) (the
+  algorithm behind MATLAB's `ode45`).
 
-However, anyone can set up this simulation with any example scenario desired. Just be careful to set up IC's right, tune the controllers, optimizer, and signal modulator, and add any celestial bodies of interest by duplicating functions of either earth or mars and replacing their keplerian elements with the desired body's keplerian elements.
+The only attitude actuators are RCS thrusters (24 × 200 N in the default
+configuration). The default scenario is the one from the original MATLAB
+code: velocity-vector attitude tracking during a perigee pass (true anomaly
+-30° to +30°) of a highly eccentric Earth orbit starting 1 July 2039.
 
-Disclaimer: I did not develop/derive these lyapunov stable nonlinear control laws or this Genetic Algorithm augmentation to the Simplex optimization method, some nice folks from CU Boulder and Matlab file exchange did :). I simply customized, hookedup, and tuned all these to fit my project. 
+The simulation was originally written in MATLAB; it now lives in C++17 with no
+third-party dependencies. The MATLAB sources are kept untouched in
+[`6DOF_RCS_Sim/`](6DOF_RCS_Sim) for reference.
 
-This is a halal (non-sensitive and okayed for external sharing) version of a previous internship project of mine. I moved it over and rewrote code really quickly and did not tune it so I apologize if it is not easy to set up for your own use.
+## Build, test, run
+
+```sh
+cmake -S . -B build              # Release by default
+cmake --build build -j
+./build/sim6dof_tests            # unit + closed-loop tests
+./build/sim6dof                  # default scenario, logs to output/
+```
+
+Run it from the repository root (the thruster table path is relative), or set
+`thruster_file=` to an absolute path.
+
+Every parameter can be changed from a config file and/or `key=value`
+arguments (later ones win):
+
+```sh
+./build/sim6dof config/default.cfg K=20000 "att_error0_321_deg=40,-25,60"
+./build/sim6dof mode=translate alt_pen=1e5 "pos_error0=200,-150,100" nu_stop_deg=1000 max_time=4000
+```
+
+[`config/default.cfg`](config/default.cfg) lists every key with its default
+value and units. The default scenario runs in about 0.03 s.
+
+### Output
+
+`output_dir` (default `output/`) receives:
+
+* `telemetry.csv`: one row per control period: quaternion, body rates,
+  attitude error (quaternion, MRP, principal angle), raw/saturated/applied
+  torque, commanded/applied force, position/velocity tracking errors,
+  Earth-relative positions, osculating elements, propellant used.
+* `thrusters.csv`: per-thruster on-time (ms) in each control period.
+* `thrusters_ms.csv`: the full 1 ms on/off matrix (only with `log_thruster_ms=true`).
+
+`python3 tools/plot_results.py output [--save]` reproduces the figures of
+`control_performance_visualization.m` (needs numpy + matplotlib).
+
+## Code layout
+
+| C++ | MATLAB origin |
+| --- | --- |
+| `include/sim6dof/linalg.hpp` | built-in vector/matrix maths |
+| `attitude.{hpp,cpp}` | `quat2dcm`, `dcm2quat`, `quat2mrp.m`, `Euler3212EP.m`, quaternion kinematics |
+| `orbit.{hpp,cpp}` | `ABfunc.m`, `Mfunc.m`, `invertKepler.m`, `rfunc.m`, `vfunc.m`, `coord_set_convert.m`, `keplerian2ijk`/`ijk2keplerian`, `juliandate` |
+| `model.{hpp,cpp}` | `Earth/Moon/Mars{r,v}func.m`, `azim2cartbody.m`, thruster table, the `IC` struct (`SimConfig`) |
+| `control.{hpp,cpp}` | `attitude_controller_rntref.m`, `orbit_controller.m` |
+| `allocation.{hpp,cpp}` | `simplexrunner.m`, `simps.m`, `T_CONSTRAINT.m` |
+| `pwpf.{hpp,cpp}` | `PWPF_Run.m` |
+| `dynamics.{hpp,cpp}` | `orbit_attitude_numint_VEL_FIRE.m`, `timedburn.m`, `ode45` |
+| `simulation.{hpp,cpp}`, `apps/main.cpp` | `Control_Loop_ODE45_Orbit.m` |
+| `tools/plot_results.py` | `control_performance_visualization.m` |
+| `data/sc_thrusterdatagood.csv` | `sc_thrusterdatagood.mat` (`MTAS_thrusterdata`) |
+
+The state vector is the MATLAB one:
+`z = [q0..q3, w1..w3, r(3), v(3), r_des(3), v_des(3)]`, with heliocentric
+positions/velocities of the spacecraft and of the desired ("reference
+deputy") trajectory.
+
+### Conventions
+
+* Quaternions are scalar-first, and `quat2dcm(q_BN) = [BN]` maps inertial
+  components into body components (MATLAB Aerospace Toolbox / Schaub &
+  Junkins). The attitude state is `q_BN`, propagated with
+  `qdot = ½ Ω(ω) q`.
+* The reference frame is `[NR] = [θ̂, ĥ, v̂]` (columns), with the velocity
+  taken relative to the Earth.
+* Time is kept as seconds past the epoch (`epoch_jd + t/86400`), which keeps
+  the ephemerides precise to well below a millimetre.
+
+## Differences from the MATLAB version
+
+The port keeps the same architecture, equations and orbit/attitude maths, but
+it fixes the following problems. Each one either broke the closed loop or made
+a number wrong.
+
+**Bugs fixed**
+
+1. **Inconsistent quaternion convention.** The initial condition and both
+   controllers treated `quat2dcm(q)` as `[NB]`, while the dynamics (kinematic
+   equation, burn and gravity-gradient rotation) treated it as `[BN]`. Now
+   `[BN]` is used everywhere, so the attitude error and tracking-rate error
+   are computed in the correct frames.
+2. **Thruster forces were never rotated to inertial.** The body-frame thruster
+   force was added directly to the inertial acceleration. It is now rotated
+   with `[NB]`.
+3. **CG subtracted twice in the allocator.** The thruster positions given to
+   `simplexrunner` were already relative to the CG, and `simplexrunner`
+   subtracted the CG again, so its torque model was wrong by 5.5 m of lever
+   arm. Positions are now relative to the CG exactly once.
+4. **Reference angular acceleration.** The derivative of the
+   velocity-direction rate factor had the wrong sign, and `ν̈ = -2(ṙ/r)ν̇` used
+   `|v|` in place of the radial velocity `ṙ`. Both are now correct; a test
+   checks them against finite differences of the reference frame.
+5. **Initial reference rate** used the true anomaly of the input state rather
+   than of the actual start point (`nu_start_deg`).
+6. **Moon velocity** used the Sun's μ for its mean motion. It now uses the Earth's.
+7. **Moon sphere of influence** was computed with respect to the Sun (≈400 km).
+   It is now computed with respect to the Earth (≈66,000 km).
+8. **Each `ode45` call integrated from 0.001 s to 1 s**, so 1 ms was lost every
+   control period. The full period is now integrated.
+9. **PWPF Schmitt trigger** only switched when the filter output landed inside
+   a ±`tol` window around the threshold. A sampled signal can step over that
+   window, and the thruster then never fires. It is now a proper hysteresis
+   switch with the same thresholds.
+10. **SIMPS shrink step** evaluated the shrunk vertices but never stored the
+    values, so the simplex was sorted on stale costs. The values are now
+    stored, as in FMINS.
+
+**Numerics**
+
+* Thruster on/off states are piecewise-constant on a 1 ms grid. The
+  integrator therefore integrates exactly over each interval of constant
+  actuation, so the MATLAB cubic-spline smoothing of the torque and force
+  histories isn't needed.
+* Adaptive Dormand-Prince RK5(4) with absolute position/velocity tolerances
+  (relative tolerances on 1.5e11 m heliocentric positions mean metres of error).
+  Tightening every tolerance by 100× changes nothing in the logged output.
+
+**Tuning (all configurable)**
+
+* Attitude rate gain: MATLAB used `P = 2e6·diag(1,4,4)`. In a 1 Hz
+  zero-order-hold loop that gives `P·dt/I` of 15–280 (it needs to be below
+  about 1). Every correction overshoots, and the loop diverges as soon as the
+  thrusters fire. The new defaults are `K = 30000`, `P = [63000, 48000, 29000]`,
+  roughly critically damped on each axis.
+* Orbit damping: MATLAB's `K2 = 8.8e-6` gives a damping ratio of 0.002 (an
+  undamped oscillator). The new `K2 = 3.4e-3` gives ζ ≈ 0.7. `K1` is unchanged.
+* `alt_pen` (the "other objective" weight) was `1e3*zeros(...)` = 0 and stays
+  0 by default. Setting `alt_pen=1e5` in translate mode makes the allocator
+  hold attitude while it translates.
+
+## Verified behaviour
+
+From `./build/sim6dof_tests` (2,700+ checks):
+
+* Attitude maths: DCM/quaternion/MRP round trips, and quaternion kinematics
+  against the closed-form rotation.
+* Orbit maths: element conversions (elliptic and hyperbolic) and Kepler's
+  equation. Ephemeris velocities match finite differences of positions for
+  Earth, Moon and Mars. Julian dates match known values.
+* Both control laws converge in continuous time with ideal actuators (an
+  81° attitude error goes to σ < 1e-6, a 150 m position error to 8 mm).
+* The allocator reproduces commanded torques/forces to within 2 %.
+* Full closed loop with thrusters, simplex and PWPF:
+  * **Default perigee pass** (-30° → +30°, 685 s): maximum attitude error
+    1.2°, maximum position error 0.05 m, 0.03 kg of propellant.
+  * **81° initial attitude error plus rate error**: converges in about 25 s,
+    then stays within 1.1°.
+  * **Translate mode** with a 270 m / 0.11 m/s initial offset: under 40 m
+    after 3000 s.
+
+The ~1° steady pointing band is set by the RCS minimum impulse. The
+allocator's voting threshold and the PWPF turn-on delay (~36 ms) mean torque
+commands below roughly 60–90 N·m are not fired. Raising `K` narrows the band
+at the cost of more propellant and less margin against the 1 Hz sample rate.
+
+## Credits
+
+I did not develop or derive these Lyapunov-stable nonlinear control laws, or
+the SIMPS strategy-simplex optimiser (Z. Bajzer & I. Penzar, Mayo Clinic). The
+control laws come from CU Boulder (Schaub & Junkins), the Thiele-Innes
+ephemeris formulation from Prof. Savransky's MAE 6720 notes, and the PWPF
+design from T. D. Krøvel, "Optimal Selection of PWPF Parameters". I
+customised, connected and tuned them for this project.
+
+This is a halal (non-sensitive and okayed for external sharing) version of a
+previous internship project.
